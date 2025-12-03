@@ -1,3 +1,11 @@
+#include <unistd.h>     // for close, shutdown
+#include <sys/socket.h> // for socket, bind, listen, accept, connect, send, recv, setsockopt, SOL_SOCKET, SO_REUSEADDR
+#include <netinet/in.h> // for sockaddr_in, INADDR_ANY
+#include <arpa/inet.h>  // for inet_pton, inet_ntop
+#include <cstring>      // for memset
+#include <iostream>
+#include <string>
+#include <utility>      // for std::move
 #include "./tcp_socket.hh"
 
 constexpr int MAX_BACKLOG = 16;
@@ -54,10 +62,32 @@ TCPSocket::~TCPSocket() { close(_fd); }
 // to bind a name to the socket, and make it reusable
 // return 0 on success; otherwise, return -1
 int TCPSocket::socket_bind() {
+    // 1. 设置 SO_REUSEADDR 选项
+    int optval = 1;
+    int ret = setsockopt(_fd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval));
+    if (ret < 0) {
+        std::cerr << "socket: setsockopt error." << std::endl;
+        return -1;
+    }
 
-    // TODO: your code here
-    int ret;
+    // 2. 准备 sockaddr_in 结构体
+    struct sockaddr_in serv_addr;
+    memset(&serv_addr, 0, sizeof(serv_addr)); // 清零
+    serv_addr.sin_family = AF_INET;     
+    serv_addr.sin_port = htons(_port);  
 
+    if (_ip == "") {
+        serv_addr.sin_addr.s_addr = htonl(INADDR_ANY); // 监听所有可用网络接口
+    } else {
+        ret = inet_pton(AF_INET, _ip.c_str(), &serv_addr.sin_addr);
+        if (ret <= 0) {
+            std::cerr << "socket: inet_pton error." << std::endl;
+            return -1;
+        }
+    }
+
+    // 3. 调用 bind()
+    ret = bind(_fd, (struct sockaddr *)&serv_addr, sizeof(serv_addr));
     if (ret < 0) {
         std::cerr << "socket: bind error." << std::endl;
     }
@@ -68,9 +98,7 @@ int TCPSocket::socket_bind() {
 // please use MAX_BACKLOG as the backlog argument
 // return 0 on success; otherwise, return -1
 int TCPSocket::socket_listen() {
-
-    // TODO: your code here
-    int ret;
+    int ret = listen(_fd, MAX_BACKLOG);
 
     if (ret < 0) {
         std::cerr << "socket: listen error." << std::endl;
@@ -81,12 +109,28 @@ int TCPSocket::socket_listen() {
 // try to connect remote socket through ``ip'' and ``port''
 // return 0 on success; otherwise, return -1
 int TCPSocket::socket_connect(const std::string &ip, uint16_t port) {
+    // 1. 准备 sockaddr_in 结构体
+    struct sockaddr_in serv_addr;
+    memset(&serv_addr, 0, sizeof(serv_addr)); // 清零
+    serv_addr.sin_family = AF_INET;           // IPv4
+    serv_addr.sin_port = htons(port);         // 端口号
 
-    // TODO: your code here
+    // 2. 将点分十进制的 IP 地址转换为网络字节序
+    int ret = inet_pton(AF_INET, ip.c_str(), &serv_addr.sin_addr);
+    if (ret <= 0) {
+        std::cerr << "socket: inet_pton error." << std::endl;
+        return -1;
+    }
 
-    int ret;
+    // 3. 调用 connect() 尝试建立连接
+    ret = connect(_fd, (struct sockaddr *)&serv_addr, sizeof(serv_addr));
+    
     if (ret < 0) {
         std::cerr << "socket: connect error." << std::endl;
+    } else {
+        // 如果连接成功，更新本 TCPSocket 对象的 IP 和端口信息
+        _ip = ip;
+        _port = port;
     }
     return ret;
 }
@@ -94,16 +138,30 @@ int TCPSocket::socket_connect(const std::string &ip, uint16_t port) {
 // to accept an incoming connection
 // return a pointer to TCPSocket as the new socket
 TCPSocketPtr TCPSocket::socket_accept() {
-
-    // TODO: your code here
-    int connfd;
+    // 1. 准备用于存储客户端信息的结构体
+    struct sockaddr_in client_addr;
+    socklen_t client_len = sizeof(client_addr);
+    
+    // 2. 调用 accept() 接受连接，返回新的连接描述符 connfd
+    int connfd = accept(_fd, (struct sockaddr *)&client_addr, &client_len);
 
     std::string ip = "";
     uint16_t port = 0;
+    
     if (connfd < 0) {
         std::cerr << "socket: accept error." << std::endl;
         return std::make_shared<TCPSocket>(-1, ip, port);
     }
+    
+    // 3. 提取新连接的 IP 和端口信息
+    char client_ip[INET_ADDRSTRLEN];
+    // 将网络字节序的 IP 地址转换为点分十进制字符串
+    inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, INET_ADDRSTRLEN);
+    ip = client_ip;
+    // 将网络字节序的端口号转换为主机字节序
+    port = ntohs(client_addr.sin_port);
+
+    // 4. 返回一个新的 TCPSocket 对象，封装新的文件描述符、IP 和端口
     return std::make_shared<TCPSocket>(connfd, ip, port);
 }
 
@@ -113,14 +171,20 @@ TCPSocketPtr TCPSocket::socket_accept() {
 std::string TCPSocket::socket_recv() {
     char buffer[MAX_BUFSIZE] = {0};
 
-    // TODO: your code here
-    int ret;
+    // 调用 recv() 接收数据
+    // ret 存储接收到的字节数
+    int ret = recv(_fd, buffer, MAX_BUFSIZE - 1, 0);
 
     std::string msg = "";
     if (ret < 0) {
         std::cerr << "socket: recv error." << std::endl;
+    } else if (ret == 0) {
+        // 连接已关闭 (EOF)
+        // 保持 msg 为空字符串
     } else {
-        msg = buffer;
+        // 成功接收 ret 字节的数据
+        // 将接收到的数据从 buffer 复制到 string
+        msg.assign(buffer, ret);
     }
     return msg;
 }
@@ -128,31 +192,31 @@ std::string TCPSocket::socket_recv() {
 // to send a message which is ``msg''
 // return 0 on success; otherwise, return -1
 int TCPSocket::socket_send(const std::string &msg) {
-
-    // TODO: your code here
-    int ret;
+    // 调用 send() 发送数据
+    // 保证发送完整 msg.size() 字节的数据
+    ssize_t bytes_sent = send(_fd, msg.c_str(), msg.size(), 0);
+    
+    int ret = (bytes_sent == (ssize_t)msg.size()) ? 0 : -1;
 
     if (ret < 0) {
         std::cerr << "socket: send error." << std::endl;
     }
     return ret;
 }
-
 // return the file descriptor
 int TCPSocket::fd() const {
-    // TODO: your code here
+    return _fd;
 }
 
 // return a string indicating the ip
 std::string TCPSocket::ip() const {
-    // TODO: your code here
+    return _ip;
 }
 
 // return a unsigned integer indicating the port
 uint16_t TCPSocket::port() const {
-    // TODO: your code here
+    return _port;
 }
-
 int TCPSocket::socket_shutdown() {
     int ret = shutdown(_fd, SHUT_RDWR);
     return ret;
